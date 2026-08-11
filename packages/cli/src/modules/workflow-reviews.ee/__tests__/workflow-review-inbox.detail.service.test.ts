@@ -275,7 +275,7 @@ describe('WorkflowReviewInboxService.getDetail', () => {
 			workflowFinderService.findWorkflowForUser.mockResolvedValue(null);
 			decisionEligibilityService.resolveViewerEligibility.mockResolvedValue({
 				canDecide: false,
-				reason: 'missing_publish_permission',
+				reason: 'missing_permission',
 			});
 
 			const detail = await service.getDetail(requester, requestId);
@@ -287,7 +287,7 @@ describe('WorkflowReviewInboxService.getDetail', () => {
 			);
 			expect(detail.workflows).toEqual([]);
 			expect(detail.viewerCanDecide).toBe(false);
-			expect(detail.viewerDecisionIneligibilityReason).toBe('missing_publish_permission');
+			expect(detail.viewerDecisionIneligibilityReason).toBe('missing_permission');
 		});
 
 		it('passes no workflow id when a closed review no longer covers any workflow', async () => {

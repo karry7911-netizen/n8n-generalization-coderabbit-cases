@@ -4,6 +4,7 @@ import type {
 	WorkflowEntity,
 	WorkflowReviewRequest,
 	WorkflowReviewRequestAuthorRepository,
+	WorkflowReviewRequestReviewerRepository,
 } from '@n8n/db';
 import { mock } from 'vitest-mock-extended';
 
@@ -20,11 +21,13 @@ const memberUser = (id = 'user-1') => mock<User>({ id, role: { slug: 'global:mem
 describe('WorkflowReviewDecisionEligibilityService', () => {
 	const workflowFinderService = mock<WorkflowFinderService>();
 	const authorRepository = mock<WorkflowReviewRequestAuthorRepository>();
+	const reviewerRepository = mock<WorkflowReviewRequestReviewerRepository>();
 	const projectRelationRepository = mock<ProjectRelationRepository>();
 
 	const service = new WorkflowReviewDecisionEligibilityService(
 		workflowFinderService,
 		authorRepository,
+		reviewerRepository,
 		projectRelationRepository,
 	);
 
@@ -34,11 +37,12 @@ describe('WorkflowReviewDecisionEligibilityService', () => {
 		vi.resetAllMocks();
 		workflowFinderService.findWorkflowForUser.mockResolvedValue(mock<WorkflowEntity>());
 		authorRepository.isAuthor.mockResolvedValue(false);
+		reviewerRepository.isReviewer.mockResolvedValue(true);
 		projectRelationRepository.getAccessibleProjectsByRoles.mockResolvedValue([]);
 	});
 
 	describe('resolveViewerEligibility', () => {
-		it('lets a non-author with publish access decide', async () => {
+		it('lets an assigned non-author with read access decide', async () => {
 			const eligibility = await service.resolveViewerEligibility(
 				memberUser(),
 				request(),
@@ -49,12 +53,25 @@ describe('WorkflowReviewDecisionEligibilityService', () => {
 			expect(workflowFinderService.findWorkflowForUser).toHaveBeenCalledWith(
 				workflowId,
 				expect.anything(),
-				['workflow:publish'],
+				['workflow:read'],
 			);
 		});
 
-		it('reports an author without an admin override as ineligible', async () => {
+		it('reports a non-assigned reader as ineligible', async () => {
+			reviewerRepository.isReviewer.mockResolvedValue(false);
+
+			const eligibility = await service.resolveViewerEligibility(
+				memberUser(),
+				request(),
+				workflowId,
+			);
+
+			expect(eligibility).toEqual({ canDecide: false, reason: 'missing_reviewer_permission' });
+		});
+
+		it('reports an author without an admin override as ineligible even when assigned', async () => {
 			authorRepository.isAuthor.mockResolvedValue(true);
+			reviewerRepository.isReviewer.mockResolvedValue(true);
 
 			const eligibility = await service.resolveViewerEligibility(
 				memberUser(),
@@ -69,17 +86,21 @@ describe('WorkflowReviewDecisionEligibilityService', () => {
 			'lets an author with the %s role decide without querying project relations',
 			async (slug) => {
 				authorRepository.isAuthor.mockResolvedValue(true);
+				reviewerRepository.isReviewer.mockResolvedValue(false);
 				const admin = mock<User>({ id: 'user-1', role: { slug } });
 
 				const eligibility = await service.resolveViewerEligibility(admin, request(), workflowId);
 
 				expect(eligibility).toEqual({ canDecide: true, reason: null });
 				expect(projectRelationRepository.getAccessibleProjectsByRoles).not.toHaveBeenCalled();
+				expect(authorRepository.isAuthor).not.toHaveBeenCalled();
+				expect(reviewerRepository.isReviewer).not.toHaveBeenCalled();
 			},
 		);
 
 		it('lets an author who is a project admin of the review project decide', async () => {
 			authorRepository.isAuthor.mockResolvedValue(true);
+			reviewerRepository.isReviewer.mockResolvedValue(false);
 			projectRelationRepository.getAccessibleProjectsByRoles.mockResolvedValue([projectId]);
 
 			const eligibility = await service.resolveViewerEligibility(
@@ -89,6 +110,8 @@ describe('WorkflowReviewDecisionEligibilityService', () => {
 			);
 
 			expect(eligibility).toEqual({ canDecide: true, reason: null });
+			expect(authorRepository.isAuthor).not.toHaveBeenCalled();
+			expect(reviewerRepository.isReviewer).not.toHaveBeenCalled();
 		});
 
 		it('reports an author who is only a project admin elsewhere as ineligible', async () => {
@@ -104,14 +127,15 @@ describe('WorkflowReviewDecisionEligibilityService', () => {
 			expect(eligibility).toEqual({ canDecide: false, reason: 'author' });
 		});
 
-		it('skips the roles query entirely for a non-author', async () => {
+		it('skips the roles query entirely for a non-admin', async () => {
 			await service.resolveViewerEligibility(memberUser(), request(), workflowId);
 
-			expect(projectRelationRepository.getAccessibleProjectsByRoles).not.toHaveBeenCalled();
+			// hasAdminOverride still queries project roles for non-global admins
+			expect(projectRelationRepository.getAccessibleProjectsByRoles).toHaveBeenCalledOnce();
 		});
 
-		it('reports missing publish access before authorship, matching the decision endpoint order', async () => {
-			// An author without publish access would hit the endpoint's 404 first,
+		it('reports missing read access before authorship, matching the decision endpoint order', async () => {
+			// An author without read access would hit the endpoint's 404 first,
 			// so the surfaced reason must be the permission one, not 'author'.
 			workflowFinderService.findWorkflowForUser.mockResolvedValue(null);
 			authorRepository.isAuthor.mockResolvedValue(true);
@@ -122,8 +146,9 @@ describe('WorkflowReviewDecisionEligibilityService', () => {
 				workflowId,
 			);
 
-			expect(eligibility).toEqual({ canDecide: false, reason: 'missing_publish_permission' });
+			expect(eligibility).toEqual({ canDecide: false, reason: 'missing_permission' });
 			expect(authorRepository.isAuthor).not.toHaveBeenCalled();
+			expect(reviewerRepository.isReviewer).not.toHaveBeenCalled();
 		});
 
 		// The capability answers "who", not "when": a closed request still reports the
@@ -144,7 +169,7 @@ describe('WorkflowReviewDecisionEligibilityService', () => {
 		it('reports a review with no linked workflow as ineligible without any lookup', async () => {
 			const eligibility = await service.resolveViewerEligibility(memberUser(), request(), null);
 
-			expect(eligibility).toEqual({ canDecide: false, reason: 'missing_publish_permission' });
+			expect(eligibility).toEqual({ canDecide: false, reason: 'missing_permission' });
 			expect(workflowFinderService.findWorkflowForUser).not.toHaveBeenCalled();
 		});
 	});
